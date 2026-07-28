@@ -1,0 +1,193 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Order;
+use App\Services\LigdicashService;
+use Illuminate\Http\Request;
+use Log;
+
+class LigdicashController extends Controller
+{
+    private LigdicashService $ligdicash;
+
+    public function __construct(LigdicashService $ligdicash)
+    {
+        $this->ligdicash = $ligdicash;
+    }
+
+   public function initiate(Request $request, Order $order)
+{
+    $transactionId = 'SICMU-' . $order->id . '-' . time();
+
+    $items = [];
+    $total = 0;
+    foreach ($order->orderItems as $item) {
+        $items[] = [
+            "name"     => $item->item_type == 'album' ? 'Album' : 'Chanson',
+            "price"    => (int) $item->price,
+            "quantity" => $item->quantity ?? 1,
+        ];
+        $total += (int) $item->price * ($item->quantity ?? 1);
+    }
+
+    try {
+        $result = $this->ligdicash->initiatePayment([
+            'items'              => $items,
+            'total_amount'       => $total,
+            'description'        => 'Commande #' . $order->id,
+            'customer'           => '',
+            'customer_firstname' => auth()->user()->firstname ?? 'Client',
+            'customer_lastname'  => auth()->user()->lastname ?? 'Sicmu',
+            'customer_email'     => auth()->user()->email ?? 'client@sicmu.com',
+            'callback_url'       => route('payments.callback.ligdicash'),
+            'return_url'         => route('payments.return.ligdicash'),
+            'cancel_url'         => route('payments.cancel.ligdicash'),
+            'transaction_id'     => $transactionId,
+        ]);
+
+        $order->update([
+            'orange_money_pay_token'  => $result['token'],
+            'transaction_id'          => $transactionId,
+            'payment_method'          => 'orange_money',
+            'orange_money_status'     => 'pending',
+            'orange_money_response'   => json_encode($result),
+        ]);
+
+        session(['order_id' => $order->id]);
+
+        if (!empty($result['response_text']) && filter_var($result['response_text'], FILTER_VALIDATE_URL)) {
+            return redirect($result['response_text']);
+        }
+
+        return redirect()->route('payments.success', $order)
+            ->with('success', 'Paiement initié !');
+
+    } catch (\Exception $e) {
+        return back()->with('error', $e->getMessage());
+    }
+}
+
+    public function callback(Request $request)
+    {
+        $payload = $request->all();
+
+        $transactionId = null;
+        if (isset($payload['custom_data'])) {
+            foreach ($payload['custom_data'] as $item) {
+                if (($item['keyof_customdata'] ?? '') === 'transaction_id') {
+                    $transactionId = $item['valueof_customdata'] ?? null;
+                    break;
+                }
+            }
+        }
+
+        if ($transactionId) {
+            $order = Order::where('transaction_id', $transactionId)->first();
+
+            if ($order && $order->orange_money_pay_token) {
+                $status = $this->ligdicash->checkStatus($order->orange_money_pay_token);
+
+                if (($status['response_code'] ?? '') === '00') {
+                    $order->update([
+                        'status'                => 'paid',
+                        'payment_date'          => now(),
+                        'orange_money_status'   => 'completed',
+                        'orange_money_response' => json_encode($status),
+                        'last_status_check'     => now(),
+                    ]);
+                } else {
+                    $order->update([
+                        'orange_money_status'   => 'failed',
+                        'orange_money_response' => json_encode($status),
+                        'last_status_check'     => now(),
+                    ]);
+                }
+            }
+        }
+
+        return response('OK', 200);
+    }
+
+public function return(Request $request)
+{
+    $orderId = session('order_id');
+    if (!$orderId) {
+        return redirect()->route('orders.index');
+    }
+
+    $order = Order::find($orderId);
+    if (!$order || !$order->orange_money_pay_token) {
+        return redirect()->route('orders.index');
+    }
+
+    try {
+        $status = $this->ligdicash->checkStatus($order->orange_money_pay_token);
+        $transactionStatus = $status['status'] ?? '';
+
+        if ($transactionStatus === 'completed') {
+            $order->update([
+                'status'                => 'paid',
+                'payment_date'          => now(),
+                'orange_money_status'   => 'completed',
+                'orange_money_response' => json_encode($status),
+                'last_status_check'     => now(),
+            ]);
+
+            return redirect()->route('orders.show', $order)
+                ->with('success', 'Paiement confirmé ! Vos musiques sont dans votre bibliothèque.');
+        }
+
+        if ($transactionStatus === 'pending') {
+            return redirect()->route('orders.show', $order)
+                ->with('warning', 'Paiement en attente. Veuillez valider sur votre téléphone.');
+        }
+
+        // Annulé ou échoué
+        $order->update([
+            'orange_money_status' => 'cancelled',
+            'last_status_check'   => now(),
+        ]);
+
+        return redirect()->route('orders.show', $order)
+            ->with('error', 'Paiement non effectué. Vous pouvez réessayer.');
+
+    } catch (\Exception $e) {
+        \Log::error('LigdiCash return error: ' . $e->getMessage());
+    }
+
+    return redirect()->route('orders.show', $order)
+        ->with('warning', 'Paiement en cours de vérification...');
+}
+
+    /**
+     * Vérification manuelle du statut d'un paiement
+     */
+    public function verify(Request $request, Order $order)
+    {
+        if (!$order->orange_money_pay_token) {
+            return back()->with('error', 'Aucun token de paiement trouvé.');
+        }
+
+        try {
+            $status = $this->ligdicash->checkStatus($order->orange_money_pay_token);
+
+            if (($status['response_code'] ?? '') === '00') {
+                $order->update([
+                    'status'                => 'paid',
+                    'payment_date'          => now(),
+                    'orange_money_status'   => 'completed',
+                    'orange_money_response' => json_encode($status),
+                    'last_status_check'     => now(),
+                ]);
+
+                return redirect()->route('orders.show', $order)
+                    ->with('success', 'Paiement confirmé ! Vos musiques sont dans votre bibliothèque.');
+            }
+
+            return back()->with('warning', 'Paiement pas encore confirmé.');
+        } catch (\Exception $e) {
+            return back()->with('error', $e->getMessage());
+        }
+    }
+}
