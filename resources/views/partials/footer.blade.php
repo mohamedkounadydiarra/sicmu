@@ -5,7 +5,7 @@
             <div class="footer-brand">
                 <div class="footer-logo">
                     <i class="fas fa-headphones-alt"></i>
-                    <span>Supreme Musique</span>
+                    <span>Sicmu</span>
                 </div>
                 <p>Votre plateforme de streaming musical. Découvrez, achetez et écoutez votre musique où que vous soyez.</p>
             </div>
@@ -46,7 +46,7 @@
     <!-- Bas -->
     <div class="footer-bottom">
         <div class="footer-bottom-inner">
-            <p>&copy; {{ date('Y') }} Supreme Musique. Tous droits réservés.</p>
+            <p>&copy; {{ date('Y') }} Sicmu. Tous droits réservés.</p>
             <div class="footer-socials">
                 <a href="#" aria-label="Facebook"><i class="fab fa-facebook-f"></i></a>
                 <a href="#" aria-label="Twitter"><i class="fab fa-twitter"></i></a>
